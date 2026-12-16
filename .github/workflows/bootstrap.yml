@@ -8,6 +8,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+concurrency:
+  group: bootstrap-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: write
@@ -15,9 +19,10 @@ permissions:
 jobs:
   bootstrap:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - name: Build and test before publishing
+      - name: Build bootstrap image
         shell: bash
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -25,6 +30,10 @@ jobs:
           docker build -f Dockerfile.bootstrap -t bootstrap:test \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+
+      - name: Check bootstrap tools and SSH
+        timeout-minutes: 2
+        run: |
           docker run --rm bootstrap:test bash -euc '
             test -f /etc/aigpu-bootstrap
             test -d /root/ComfyUI/models
@@ -38,6 +47,10 @@ jobs:
             python3 -m venv /tmp/test
             /tmp/test/bin/python -m pip --version
           '
+
+      - name: Check compressed archive size
+        shell: bash
+        run: |
           bytes=$(docker save bootstrap:test | gzip -1 | wc -c)
           echo "Compressed archive: $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
           test "$bytes" -lt 500000000
