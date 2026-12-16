@@ -1,0 +1,69 @@
+name: Publish bootstrap image
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile.bootstrap
+      - .github/workflows/bootstrap.yml
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test before publishing
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build -f Dockerfile.bootstrap -t bootstrap:test \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          docker run --rm bootstrap:test bash -euc '
+            test -f /etc/aigpu-bootstrap
+            test -d /root/ComfyUI/models
+            test ! -e /root/ComfyUI/venv
+            for tool in curl wget git aria2c tmux rclone gcc; do command -v "$tool"; done
+            uv --version
+            tailscale version
+            tailscaled --version
+            ssh-keygen -A
+            /usr/sbin/sshd -t
+            python3 -m venv /tmp/test
+            /tmp/test/bin/python -m pip --version
+          '
+          bytes=$(docker save bootstrap:test | gzip -1 | wc -c)
+          echo "Compressed archive: $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
+          test "$bytes" -lt 500000000
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=sha,prefix=pod-,format=short
+            type=semver,prefix=pod-,pattern={{version}}
+            type=semver,prefix=pod-,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Publish tested tags
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            docker tag bootstrap:test "$tag"
+            docker push "$tag"
+          done <<< "$TAGS"
